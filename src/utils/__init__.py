@@ -1,6 +1,7 @@
-"""Utility helpers for logging and atomic metric persistence."""
+"""Utility helpers for logging, security, and atomic metric persistence."""
 
 from .logging_config import get_logger
+from .security import sanitize_error_message, sanitize_rtsp_url
 from .update_metrics import (
     append_occupancy_history,
     save_annotated_image,
@@ -11,6 +12,8 @@ from .update_metrics import (
 
 __all__ = [
     "get_logger",
+    "sanitize_error_message",
+    "sanitize_rtsp_url",
     "append_occupancy_history",
     "save_annotated_image",
     "update_occupancy",

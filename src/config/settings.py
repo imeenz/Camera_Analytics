@@ -12,6 +12,7 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parents[2]
 DEFAULT_MODEL: str = "yolov8n.pt"
 AVAILABLE_MODELS: tuple[str, ...] = ("yolov8n.pt", "yolov8s.pt")
 DEFAULT_PROCESSING_SIZE: tuple[int, int] = (640, 360)
+SUPPORTED_VIDEO_EXTENSIONS: tuple[str, ...] = (".mp4", ".avi")
 
 
 def resolve_project_path(path: str | Path) -> Path:
@@ -29,6 +30,7 @@ class PathConfig:
     project_root: Path = PROJECT_ROOT
     data_dir: Path = PROJECT_ROOT / "data"
     videos_dir: Path = PROJECT_ROOT / "data" / "videos"
+    uploads_dir: Path = PROJECT_ROOT / "data" / "uploads"
     analytics_dir: Path = PROJECT_ROOT / "data" / "analytics"
     outputs_dir: Path = PROJECT_ROOT / "data" / "outputs"
     default_video: Path = PROJECT_ROOT / "data" / "videos" / "store.mp4"
@@ -41,6 +43,17 @@ class PathConfig:
         """Ensure analytics output directory exists and return it."""
         self.analytics_dir.mkdir(parents=True, exist_ok=True)
         return self.analytics_dir
+
+    def ensure_uploads_dir(self) -> Path:
+        """Ensure uploaded-video directory exists and return it."""
+        self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        return self.uploads_dir
+
+    def session_output_dir(self, session_id: str) -> Path:
+        """Return and create a unique output directory for a processing session."""
+        target = self.outputs_dir / session_id
+        target.mkdir(parents=True, exist_ok=True)
+        return target
 
 
 @dataclass(frozen=True)
@@ -128,6 +141,55 @@ class HeatmapConfig:
     decay: float = 1.0
     min_intensity_threshold: float = 1e-4
     point_mode: Literal["center", "foot"] = "center"
+
+
+@dataclass(frozen=True)
+class WebcamConfig:
+    """Configuration for local webcam video capture."""
+
+    device_index: int = 0
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    max_probe_index: int = 5
+
+
+@dataclass(frozen=True)
+class RTSPConfig:
+    """Configuration for RTSP IP camera ingestion."""
+
+    url: str
+    transport: Literal["tcp", "udp"] = "tcp"
+    queue_size: int = 2
+    reconnect_attempts: int = 3
+    reconnect_delay_sec: float = 1.0
+    read_timeout_sec: float = 5.0
+
+
+@dataclass(frozen=True)
+class ProcessingConfig:
+    """Execution options for a video-processing session."""
+
+    frame_stride: int = 1
+    max_frames: int | None = None
+    save_annotated_video: bool = True
+    save_heatmap: bool = True
+    save_json_summary: bool = True
+    save_csv_exports: bool = True
+    preferred_video_codecs: tuple[str, ...] = ("avc1", "mp4v")
+    enable_tracking: bool = True
+    enable_entry_exit: bool = True
+    enable_occupancy: bool = True
+    enable_queue: bool = True
+    enable_single_zone: bool = True
+    enable_multi_zone: bool = True
+    enable_heatmap: bool = True
+
+    def __post_init__(self) -> None:
+        if self.frame_stride < 1:
+            raise ValueError("frame_stride must be >= 1.")
+        if self.max_frames is not None and self.max_frames < 1:
+            raise ValueError("max_frames must be >= 1 when specified.")
 
 
 @dataclass(frozen=True)

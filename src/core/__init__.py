@@ -1,8 +1,8 @@
-"""Core schemas and model management.
+"""Core schemas, model management, exporting, and unified processing engine.
 
-Note: AnalyticsPipeline is intentionally imported from `src.core.pipeline`
-directly (or via lazy `__getattr__`) so subpackages importing `src.core.schemas`
-never trigger circular imports back through `pipeline.py`.
+Note: AnalyticsPipeline and ProcessingSessionManager are exposed lazily via
+`__getattr__` so subpackages importing `src.core.schemas` never trigger
+circular imports.
 """
 
 from __future__ import annotations
@@ -18,17 +18,23 @@ from .schemas import (
     EntryExitResult,
     FrameAnalyticsResult,
     FrameInfo,
+    FramePacket,
     HeatmapResult,
     MultiZoneResult,
     OccupancyResult,
     QueueResult,
+    SessionOutputs,
+    SessionStatus,
+    SourceType,
     TrackedPerson,
     TrackingResult,
+    VideoMetadata,
     ZoneResult,
 )
 
 __all__ = [
     "AnalyticsPipeline",
+    "AnnotatedVideoWriter",
     "BoundingBox",
     "CrossingEvent",
     "Detection",
@@ -36,13 +42,22 @@ __all__ = [
     "EntryExitResult",
     "FrameAnalyticsResult",
     "FrameInfo",
+    "FramePacket",
     "HeatmapResult",
     "ModelManager",
     "MultiZoneResult",
     "OccupancyResult",
+    "ProcessingSession",
+    "ProcessingSessionManager",
+    "ProcessingSessionSnapshot",
     "QueueResult",
+    "SessionExporter",
+    "SessionOutputs",
+    "SessionStatus",
+    "SourceType",
     "TrackedPerson",
     "TrackingResult",
+    "VideoMetadata",
     "ZoneResult",
     "get_default_model_manager",
 ]
@@ -53,4 +68,16 @@ def __getattr__(name: str) -> Any:
         from .pipeline import AnalyticsPipeline
 
         return AnalyticsPipeline
+    if name == "AnnotatedVideoWriter":
+        from .video_writer import AnnotatedVideoWriter
+
+        return AnnotatedVideoWriter
+    if name == "SessionExporter":
+        from .exporter import SessionExporter
+
+        return SessionExporter
+    if name in {"ProcessingSession", "ProcessingSessionManager", "ProcessingSessionSnapshot"}:
+        from . import session_manager
+
+        return getattr(session_manager, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
