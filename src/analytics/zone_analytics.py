@@ -1,120 +1,179 @@
-from ultralytics import YOLO
+"""Zone geometry utilities and configurable single-zone analytics."""
+
+from __future__ import annotations
+
 import cv2
+import numpy as np
 
-# Load model
-model = YOLO("yolov8n.pt")
+from ..config.settings import DEFAULT_PROCESSING_SIZE, DetectorConfig, PathConfig, TrackerConfig, ZoneConfig
+from ..core.schemas import DetectionResult, FrameInfo, TrackingResult, ZoneResult
+from ..detection.person_detection import PersonDetector
+from ..tracking.people_tracking import PeopleTracker
+from ..utils.logging_config import get_logger
 
-video_path = "data/videos/store.mp4"
+logger = get_logger(__name__)
 
-cap = cv2.VideoCapture(video_path)
 
-if not cap.isOpened():
-    print("Error opening video")
-    exit()
+def resolve_zone_points(
+    zone: ZoneConfig,
+    width: int,
+    height: int,
+) -> list[tuple[float, float]]:
+    """Convert zone coordinates into pixel coordinates for the given frame size."""
+    if zone.normalized:
+        return [(px * width, py * height) for px, py in zone.points]
+    return [(float(px), float(py)) for px, py in zone.points]
 
-# ==========================
-# Zone Coordinates
-# ==========================
 
-ZONE_X1 = 220
-ZONE_Y1 = 120
+def point_in_zone(
+    px: float,
+    py: float,
+    zone: ZoneConfig,
+    width: int,
+    height: int,
+) -> bool:
+    """Return True if pixel point (px, py) lies inside (or on boundary of) zone."""
+    pts = resolve_zone_points(zone, width, height)
+    if zone.zone_type == "rect":
+        (x1, y1), (x2, y2) = pts[0], pts[1]
+        min_x, max_x = min(x1, x2), max(x1, x2)
+        min_y, max_y = min(y1, y2), max(y1, y2)
+        return min_x <= px <= max_x and min_y <= py <= max_y
 
-ZONE_X2 = 500
-ZONE_Y2 = 320
+    contour = np.asarray(pts, dtype=np.float32).reshape((-1, 1, 2))
+    return cv2.pointPolygonTest(contour, (float(px), float(py)), False) >= 0
 
-while True:
 
-    ret, frame = cap.read()
+class ZoneAnalyzer:
+    """Evaluates person occupancy inside a single configurable rectangular/polygon zone."""
 
-    if not ret:
-        break
+    def __init__(self, zone: ZoneConfig | None = None) -> None:
+        self.zone = zone or ZoneConfig(
+            name="Checkout Zone",
+            zone_type="rect",
+            points=((220.0, 120.0), (500.0, 320.0)),
+            normalized=False,
+        )
 
-    # Resize for performance
-    frame = cv2.resize(frame, (640, 360))
+    def update(self, input_result: TrackingResult | DetectionResult) -> ZoneResult:
+        """Count people currently inside the configured zone."""
+        info = input_result.frame_info
+        inside_ids: list[int] = []
+        count = 0
 
-    # Tracking
-    results = model.track(
-        frame,
-        persist=True,
-        classes=[0],
-        conf=0.20,
-        tracker="bytetrack.yaml",
-        verbose=False
-    )
+        if isinstance(input_result, TrackingResult):
+            for track in input_result.tracks:
+                px, py = track.bbox.reference_point(self.zone.point_mode)
+                if point_in_zone(px, py, self.zone, info.width, info.height):
+                    count += 1
+                    inside_ids.append(track.track_id)
+        else:
+            for det in input_result.detections:
+                px, py = det.bbox.reference_point(self.zone.point_mode)
+                if point_in_zone(px, py, self.zone, info.width, info.height):
+                    count += 1
 
-    annotated_frame = results[0].plot()
+        return ZoneResult(
+            frame_info=info,
+            zone_name=self.zone.name,
+            count=count,
+            track_ids=inside_ids,
+        )
 
-    people_in_zone = 0
+    def draw(
+        self,
+        frame: np.ndarray,
+        result: ZoneResult,
+        input_result: TrackingResult | DetectionResult | None = None,
+    ) -> np.ndarray:
+        """Render the zone boundary, person markers, and zone count onto a copy of frame."""
+        annotated = frame.copy()
+        h, w = annotated.shape[:2]
+        pts = resolve_zone_points(self.zone, w, h)
 
-    if results[0].boxes.id is not None:
+        if self.zone.zone_type == "rect":
+            (x1, y1), (x2, y2) = pts[0], pts[1]
+            cv2.rectangle(annotated, (int(x1), int(y1)), (int(x2), int(y2)), (255, 0, 0), 3)
+            label_pos = (int(min(x1, x2)), max(20, int(min(y1, y2)) - 10))
+        else:
+            poly = np.asarray(pts, dtype=np.int32).reshape((-1, 1, 2))
+            cv2.polylines(annotated, [poly], isClosed=True, color=(255, 0, 0), thickness=3)
+            label_pos = (int(pts[0][0]), max(20, int(pts[0][1]) - 10))
 
-        boxes = results[0].boxes.xyxy.cpu().numpy()
-
-        for box in boxes:
-
-            x1, y1, x2, y2 = box
-
-            center_x = int((x1 + x2) / 2)
-            center_y = int((y1 + y2) / 2)
-
-            # Default: red = outside zone
-            dot_color = (0, 0, 255)
-
-            # Check if person is inside zone
-            if (
-                ZONE_X1 <= center_x <= ZONE_X2
-                and
-                ZONE_Y1 <= center_y <= ZONE_Y2
-            ):
-                people_in_zone += 1
-
-                # Green = inside zone
-                dot_color = (0, 255, 0)
-
-            # Draw center point
-            cv2.circle(
-                annotated_frame,
-                (center_x, center_y),
-                6,
-                dot_color,
-                -1
+        if input_result is not None:
+            items = (
+                input_result.tracks
+                if isinstance(input_result, TrackingResult)
+                else input_result.detections
             )
+            for item in items:
+                px, py = item.bbox.reference_point(self.zone.point_mode)
+                inside = point_in_zone(px, py, self.zone, w, h)
+                color = (0, 255, 0) if inside else (0, 0, 255)
+                cv2.circle(annotated, (int(px), int(py)), 6, color, -1)
 
-    # Draw zone rectangle
-    cv2.rectangle(
-        annotated_frame,
-        (ZONE_X1, ZONE_Y1),
-        (ZONE_X2, ZONE_Y2),
-        (255, 0, 0),
-        3
-    )
+        cv2.putText(
+            annotated,
+            self.zone.name,
+            label_pos,
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (255, 0, 0),
+            2,
+        )
+        cv2.putText(
+            annotated,
+            f"People In Zone: {result.count}",
+            (20, 40),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.9,
+            (0, 255, 0),
+            2,
+        )
+        return annotated
 
-    # Zone title
-    cv2.putText(
-        annotated_frame,
-        "Checkout Zone",
-        (ZONE_X1, ZONE_Y1 - 10),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.7,
-        (255, 0, 0),
-        2
-    )
 
-    # Counter
-    cv2.putText(
-        annotated_frame,
-        f"People In Zone: {people_in_zone}",
-        (20, 40),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.9,
-        (0, 255, 0),
-        2
-    )
+def run_demo(video_path: str | None = None) -> None:
+    """Interactive demo preserving zone_analytics.py behavior."""
+    paths = PathConfig()
+    resolved_video = video_path or str(paths.default_video)
+    cap = cv2.VideoCapture(resolved_video)
+    if not cap.isOpened():
+        logger.error("Error opening video: %s", resolved_video)
+        return
 
-    cv2.imshow("Zone Analytics", annotated_frame)
+    detector = PersonDetector(DetectorConfig(model_name="yolov8n.pt", conf_threshold=0.20))
+    tracker = PeopleTracker(TrackerConfig())
+    analyzer = ZoneAnalyzer()
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    frame_index = 0
 
-    if cv2.waitKey(1) & 0xFF == ord("q"):
-        break
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            frame_index += 1
+            resized = cv2.resize(frame, DEFAULT_PROCESSING_SIZE)
+            info = FrameInfo(
+                frame_index=frame_index,
+                timestamp_sec=frame_index / fps,
+                width=resized.shape[1],
+                height=resized.shape[0],
+                source_fps=fps,
+            )
+            detections = detector.detect(resized, info)
+            tracks = tracker.update(detections, frame=resized)
+            zone_res = analyzer.update(tracks)
+            annotated = tracker.draw_tracks(resized, tracks)
+            annotated = analyzer.draw(annotated, zone_res, tracks)
+            cv2.imshow("Zone Analytics", annotated)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
 
-cap.release()
-cv2.destroyAllWindows()
+
+if __name__ == "__main__":
+    run_demo()

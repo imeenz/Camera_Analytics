@@ -1,65 +1,63 @@
-import cv2
+"""Basic OpenCV video preprocessing demo guarded against import-time execution."""
+
+from __future__ import annotations
+
 import time
 
-video_path = "data/videos/store.mp4"
+import cv2
 
-cap = cv2.VideoCapture(video_path)
+from .config.settings import PathConfig
+from .utils.logging_config import get_logger
 
-if not cap.isOpened():
-    print("Error: Could not open video.")
-    exit()
+logger = get_logger(__name__)
 
-prev_time = 0
-frame_count = 0
 
-while True:
-    ret, frame = cap.read()
+def run_demo(video_path: str | None = None) -> None:
+    """Display original, grayscale, blurred, and edge-detected frames for a sample video."""
+    resolved = video_path or str(PathConfig().default_video)
+    cap = cv2.VideoCapture(resolved)
+    if not cap.isOpened():
+        logger.error("Could not open video: %s", resolved)
+        return
 
-    if not ret:
-        print("Video ended.")
-        break
+    prev_time = 0.0
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                logger.info("Video ended.")
+                break
 
-    frame_count += 1
+            resized = cv2.resize(frame, (1000, 600))
+            gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+            blurred = cv2.GaussianBlur(gray, (7, 7), 0)
+            edges = cv2.Canny(blurred, 50, 150)
 
-    # Resize frame
-    frame = cv2.resize(frame, (1000, 600))
+            current_time = time.time()
+            fps = 1.0 / (current_time - prev_time) if prev_time != 0.0 else 0.0
+            prev_time = current_time
 
-    # ---------- Frame Processing ----------
+            cv2.putText(
+                resized,
+                f"FPS: {int(fps)}",
+                (20, 40),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1,
+                (0, 255, 0),
+                2,
+            )
 
-    # 1. Grayscale
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            cv2.imshow("Original Video", resized)
+            cv2.imshow("Grayscale", gray)
+            cv2.imshow("Blurred", blurred)
+            cv2.imshow("Edges", edges)
 
-    # 2. Blur
-    blurred = cv2.GaussianBlur(gray, (7, 7), 0)
+            if cv2.waitKey(25) & 0xFF == ord("q"):
+                break
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
 
-    # 3. Edge detection
-    edges = cv2.Canny(blurred, 50, 150)
 
-    # ---------- FPS ----------
-    current_time = time.time()
-    fps = 1 / (current_time - prev_time) if prev_time != 0 else 0
-    prev_time = current_time
-
-    # Overlay text
-    cv2.putText(
-        frame,
-        f"FPS: {int(fps)}",
-        (20, 40),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        1,
-        (0, 255, 0),
-        2
-    )
-
-    # Show windows
-    cv2.imshow("Original Video", frame)
-    cv2.imshow("Grayscale", gray)
-    cv2.imshow("Blurred", blurred)
-    cv2.imshow("Edges", edges)
-
-    # Quit
-    if cv2.waitKey(25) & 0xFF == ord('q'):
-        break
-
-cap.release()
-cv2.destroyAllWindows()
+if __name__ == "__main__":
+    run_demo()

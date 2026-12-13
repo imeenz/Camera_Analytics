@@ -1,168 +1,199 @@
-from ultralytics import YOLO
+"""Queue analytics with video-timestamp wait times and occlusion grace periods."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+
 import cv2
-import time
-import sys
-import os
+import numpy as np
 
-sys.path.append(
-    os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..")
-    )
-)
+from ..config.settings import DEFAULT_PROCESSING_SIZE, DetectorConfig, PathConfig, QueueConfig, TrackerConfig
+from ..core.schemas import FrameInfo, QueueResult, TrackingResult
+from ..detection.person_detection import PersonDetector
+from ..tracking.people_tracking import PeopleTracker
+from ..utils.logging_config import get_logger
+from ..utils.update_metrics import update_queue
+from .zone_analytics import point_in_zone, resolve_zone_points
 
-from utils.update_metrics import update_queue
+logger = get_logger(__name__)
 
-# Load model
-model = YOLO("yolov8n.pt")
 
-video_path = "data/videos/store.mp4"
+@dataclass
+class _QueueMember:
+    entry_time_sec: float
+    last_seen_in_zone_sec: float
 
-cap = cv2.VideoCapture(video_path)
 
-if not cap.isOpened():
-    print("Error opening video")
-    exit()
+class QueueAnalyzer:
+    """Tracks queue membership and wait times inside a configurable queue zone.
 
-# Queue Zone
-ZONE_X1 = 220
-ZONE_Y1 = 120
-ZONE_X2 = 500
-ZONE_Y2 = 320
+    Fixes over the legacy script:
+      - Uses video timestamps (`FrameInfo.timestamp_sec`) rather than `time.time()`.
+      - Evaluates member eviction on every frame, including frames with 0 detections.
+      - Applies a configurable `grace_period_sec` so brief occlusions or 1-frame
+        tracker drops do not prematurely evict members or reset their entry time.
+      - Caps stored completed wait times with a bounded deque.
+    """
 
-# Tracking data
-people_in_zone = {}
-completed_waits = []
+    def __init__(self, config: QueueConfig | None = None) -> None:
+        self.config = config or QueueConfig()
+        self._members: dict[int, _QueueMember] = {}
+        self._completed_waits: deque[float] = deque(maxlen=self.config.max_completed_waits)
+        self._total_completed_count: int = 0
 
-while True:
+    def reset(self) -> None:
+        """Clear active queue members and wait-time history."""
+        self._members.clear()
+        self._completed_waits.clear()
+        self._total_completed_count = 0
 
-    ret, frame = cap.read()
+    def update(self, tracking_result: TrackingResult) -> QueueResult:
+        """Update queue state for one frame using shared tracking results."""
+        info = tracking_result.frame_info
+        ts = info.timestamp_sec
+        zone = self.config.zone
+        current_zone_ids: set[int] = set()
 
-    if not ret:
-        break
+        for track in tracking_result.tracks:
+            px, py = track.bbox.reference_point(zone.point_mode)
+            if point_in_zone(px, py, zone, info.width, info.height):
+                current_zone_ids.add(track.track_id)
+                member = self._members.get(track.track_id)
+                if member is None:
+                    self._members[track.track_id] = _QueueMember(
+                        entry_time_sec=ts,
+                        last_seen_in_zone_sec=ts,
+                    )
+                else:
+                    member.last_seen_in_zone_sec = ts
 
-    frame = cv2.resize(frame, (640, 360))
+        # Always evaluate eviction even when no people are detected in the frame.
+        newly_completed: list[float] = []
+        leaving_ids: list[int] = []
 
-    results = model.track(
-        frame,
-        persist=True,
-        classes=[0],
-        conf=0.20,
-        tracker="bytetrack.yaml",
-        verbose=False
-    )
-
-    annotated_frame = results[0].plot()
-
-    current_time = time.time()
-
-    if results[0].boxes.id is not None:
-
-        boxes = results[0].boxes.xyxy.cpu().numpy()
-        ids = results[0].boxes.id.cpu().numpy().astype(int)
-
-        current_zone_ids = set()
-
-        for box, track_id in zip(boxes, ids):
-
-            x1, y1, x2, y2 = box
-
-            center_x = int((x1 + x2) / 2)
-            center_y = int((y1 + y2) / 2)
-
-            inside_zone = (
-                ZONE_X1 <= center_x <= ZONE_X2
-                and
-                ZONE_Y1 <= center_y <= ZONE_Y2
-            )
-
-            if inside_zone:
-
-                current_zone_ids.add(track_id)
-
-                cv2.circle(
-                    annotated_frame,
-                    (center_x, center_y),
-                    6,
-                    (0, 255, 0),
-                    -1
-                )
-
-                if track_id not in people_in_zone:
-                    people_in_zone[track_id] = current_time
-
-            else:
-
-                cv2.circle(
-                    annotated_frame,
-                    (center_x, center_y),
-                    6,
-                    (0, 0, 255),
-                    -1
-                )
-
-        leaving_ids = []
-
-        for track_id in people_in_zone:
-
-            if track_id not in current_zone_ids:
-
-                wait_time = current_time - people_in_zone[track_id]
-
-                completed_waits.append(wait_time)
-
+        for track_id, member in self._members.items():
+            if track_id in current_zone_ids:
+                continue
+            missing_duration = ts - member.last_seen_in_zone_sec
+            if missing_duration > self.config.grace_period_sec:
+                wait_time = max(0.0, member.last_seen_in_zone_sec - member.entry_time_sec)
+                if wait_time >= self.config.min_wait_sec:
+                    self._completed_waits.append(wait_time)
+                    self._total_completed_count += 1
+                    newly_completed.append(wait_time)
                 leaving_ids.append(track_id)
 
         for track_id in leaving_ids:
-            del people_in_zone[track_id]
+            del self._members[track_id]
 
-    current_queue_size = len(people_in_zone)
+        avg_wait = (
+            sum(self._completed_waits) / len(self._completed_waits)
+            if self._completed_waits
+            else 0.0
+        )
 
-    if len(completed_waits) > 0:
-        avg_wait = sum(completed_waits) / len(completed_waits)
-    else:
-        avg_wait = 0
+        return QueueResult(
+            frame_info=info,
+            queue_size=len(self._members),
+            avg_wait_sec=avg_wait,
+            completed_count=self._total_completed_count,
+            active_track_ids=sorted(self._members.keys()),
+            newly_completed_waits_sec=newly_completed,
+        )
 
-    # ==========================
-    # UPDATE DASHBOARD CSV
-    # ==========================
+    def persist(self, result: QueueResult, output_dir: str | None = None) -> None:
+        """Persist current queue size and average wait time to queue.csv."""
+        update_queue(result.queue_size, round(result.avg_wait_sec, 1), output_dir=output_dir)
 
-    update_queue(
-    current_queue_size,
-    round(avg_wait, 1)
-)
+    def draw(
+        self,
+        frame: np.ndarray,
+        result: QueueResult,
+        tracking_result: TrackingResult | None = None,
+    ) -> np.ndarray:
+        """Draw queue zone, member markers, queue size, and average wait time."""
+        annotated = frame.copy()
+        h, w = annotated.shape[:2]
+        zone = self.config.zone
+        pts = resolve_zone_points(zone, w, h)
 
-    cv2.rectangle(
-        annotated_frame,
-        (ZONE_X1, ZONE_Y1),
-        (ZONE_X2, ZONE_Y2),
-        (255, 0, 0),
-        3
-    )
+        if zone.zone_type == "rect":
+            (x1, y1), (x2, y2) = pts[0], pts[1]
+            cv2.rectangle(annotated, (int(x1), int(y1)), (int(x2), int(y2)), (255, 0, 0), 3)
+        else:
+            poly = np.asarray(pts, dtype=np.int32).reshape((-1, 1, 2))
+            cv2.polylines(annotated, [poly], isClosed=True, color=(255, 0, 0), thickness=3)
 
-    cv2.putText(
-        annotated_frame,
-        f"Queue Size: {current_queue_size}",
-        (20, 40),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.8,
-        (0, 255, 0),
-        2
-    )
+        if tracking_result is not None:
+            for track in tracking_result.tracks:
+                px, py = track.bbox.reference_point(zone.point_mode)
+                inside = point_in_zone(px, py, zone, w, h)
+                color = (0, 255, 0) if inside else (0, 0, 255)
+                cv2.circle(annotated, (int(px), int(py)), 6, color, -1)
 
-    cv2.putText(
-        annotated_frame,
-        f"Avg Wait: {avg_wait:.1f}s",
-        (20, 80),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.8,
-        (0, 255, 255),
-        2
-    )
+        cv2.putText(
+            annotated,
+            f"Queue Size: {result.queue_size}",
+            (20, 40),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.8,
+            (0, 255, 0),
+            2,
+        )
+        cv2.putText(
+            annotated,
+            f"Avg Wait: {result.avg_wait_sec:.1f}s",
+            (20, 80),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.8,
+            (0, 255, 255),
+            2,
+        )
+        return annotated
 
-    cv2.imshow("Queue Detection", annotated_frame)
 
-    if cv2.waitKey(1) & 0xFF == ord("q"):
-        break
+def run_demo(video_path: str | None = None) -> None:
+    """Interactive demo preserving queue_detection.py behavior."""
+    paths = PathConfig()
+    resolved_video = video_path or str(paths.default_video)
+    cap = cv2.VideoCapture(resolved_video)
+    if not cap.isOpened():
+        logger.error("Error opening video: %s", resolved_video)
+        return
 
-cap.release()
-cv2.destroyAllWindows()
+    detector = PersonDetector(DetectorConfig(model_name="yolov8n.pt", conf_threshold=0.20))
+    tracker = PeopleTracker(TrackerConfig())
+    analyzer = QueueAnalyzer(QueueConfig())
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    frame_index = 0
+
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            frame_index += 1
+            resized = cv2.resize(frame, DEFAULT_PROCESSING_SIZE)
+            info = FrameInfo(
+                frame_index=frame_index,
+                timestamp_sec=frame_index / fps,
+                width=resized.shape[1],
+                height=resized.shape[0],
+                source_fps=fps,
+            )
+            detections = detector.detect(resized, info)
+            tracks = tracker.update(detections, frame=resized)
+            q_result = analyzer.update(tracks)
+            annotated = tracker.draw_tracks(resized, tracks)
+            annotated = analyzer.draw(annotated, q_result, tracks)
+            cv2.imshow("Queue Detection", annotated)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    run_demo()
