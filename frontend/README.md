@@ -34,3 +34,20 @@ The backend exposes `/api/v1/health`, `/videos`, `/videos/samples`, `/cameras`, 
 - A registered RTSP camera with authentication needs credentials again when testing or starting analysis because the backend intentionally does not retain them in clear text.
 - The API has no browser-compatible live video stream endpoint. Monitoring cards show camera and processing metadata only, with an explicit unavailable-preview message.
 
+
+## Phase 4C: video analytics workflow
+
+- The Video Analytics route provides a backend-backed sample/upload library, MP4/AVI validation, upload progress, source metadata, and a local-browser preview for a just-uploaded file. The backend does not serve original input video files, so samples and previously uploaded files show metadata without a fabricated preview.
+- Analysis settings map to the actual `AnalysisStartRequest`: model, confidence, frame stride, optional max frames, output switches, supported analytics, normalized counting line, queue/single-zone rectangles, and named multi-zone rectangles. Detection remains enabled as the backend requires. Tracking is enforced when entry/exit or queue analytics need it.
+- Processing uses `POST /api/v1/analysis/start`, `/api/v1/analysis/{session_id}/ws`, `/stop`, `/cancel`, and `GET /{session_id}`. The interface reconnects to active sessions from the URL or session history; progress and metrics are only taken from actual backend messages.
+- Results use `GET /{session_id}/results`, `/outputs`, and `/export?format=json|csv|occupancy_csv`, plus `/video` and `/heatmap`. Occupancy, queue, entry/exit, and zone charts are drawn only when their returned result or CSV values exist.
+- The annotated MP4 is played only when the API reports `browser_compatible_video`; the player uses native pause/seek controls and offers playback speed and fullscreen. A live API check confirmed byte-range seeking (`206 Partial Content`).
+- History & reports lists backend sessions and opens active/completed sessions in the analytics workspace using their session ID.
+
+## Phase 4C endpoint limits
+
+The backend has no original uploaded/sample video playback endpoint and no video-delete endpoint. A local object-URL preview is available only during the page lifetime immediately after upload. Sample videos and existing uploaded assets therefore cannot be previewed before analysis through the current API. Annotated output playback and seeking are available when the output exists and the API marks it browser-compatible.
+
+## Phase 4C verification
+
+Against the running FastAPI service, sample listing returned two actual samples. Uploading `store.mp4` returned actual MP4 metadata. A six-frame analysis completed with WebSocket snapshot/progress/completion events and returned results, an annotated browser-compatible MP4, heatmap, JSON summary, metrics CSV, and occupancy CSV. All exports returned HTTP 200; the annotated video range request returned HTTP 206. An unsupported `.txt` upload returned HTTP 400. Temporary upload, session, database records, and generated outputs from this verification were removed afterward.
