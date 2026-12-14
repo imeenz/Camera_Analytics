@@ -21,3 +21,14 @@ __pycache__/
 
 # Generated analytics
 data/outputs/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+!frontend/.env.example
+
+data/*.db-shm
+data/*.db-wal
+
+/data/camera_analytics.db

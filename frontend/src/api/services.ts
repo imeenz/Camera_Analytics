@@ -18,7 +18,7 @@ export const cameraApi = {
 }
 export const videoApi = { upload:(form:FormData,onUploadProgress?:(loaded:number,total:number)=>void)=>api.post<Video>('/videos/upload',form,{timeout:0,onUploadProgress:event=>onUploadProgress?.(event.loaded,event.total??0)}).then(r=>r.data), list:(signal?:AbortSignal)=>api.get<VideoList>('/videos',{signal}).then(r=>r.data), samples:(signal?:AbortSignal)=>api.get<SampleVideoList>('/videos/samples',{signal}).then(r=>r.data), get:(id:string,signal?:AbortSignal)=>api.get<Video>('/videos/'+encodeURIComponent(id),{signal}).then(r=>r.data) }
 export const analysisApi = {
- list:(params:{limit?:number;offset?:number;status?:string;camera_id?:string}={},signal?:AbortSignal)=>api.get<{sessions:Session[];total:number}>('/analysis',{params,signal}).then(r=>r.data),
+ list:(params:{limit?:number;offset?:number;status?:string;source_type?:string;camera_id?:string}={},signal?:AbortSignal)=>api.get<{sessions:Session[];total:number}>('/analysis',{params,signal}).then(r=>r.data),
  get:(id:string,signal?:AbortSignal)=>api.get<Session>('/analysis/'+encodeURIComponent(id),{signal}).then(r=>r.data),
  start:(payload:AnalysisStartRequest|StartAnalysisInput)=>api.post<StartedAnalysis>('/analysis/start',payload).then(r=>r.data),
  stop:(id:string)=>api.post<StartedAnalysis>('/analysis/'+encodeURIComponent(id)+'/stop').then(r=>r.data),

@@ -55,6 +55,7 @@ def get_annotated_video(
         path=path,
         media_type="video/mp4",
         filename=f"{session_id}_annotated.mp4",
+        content_disposition_type="inline",
     )
 
 

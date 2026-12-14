@@ -51,3 +51,15 @@ The backend has no original uploaded/sample video playback endpoint and no video
 ## Phase 4C verification
 
 Against the running FastAPI service, sample listing returned two actual samples. Uploading `store.mp4` returned actual MP4 metadata. A six-frame analysis completed with WebSocket snapshot/progress/completion events and returned results, an annotated browser-compatible MP4, heatmap, JSON summary, metrics CSV, and occupancy CSV. All exports returned HTTP 200; the annotated video range request returned HTTP 206. An unsupported `.txt` upload returned HTTP 400. Temporary upload, session, database records, and generated outputs from this verification were removed afterward.
+
+## Phase 4D: analytics intelligence and reports
+
+- Heatmaps lists recorded sessions and retrieves only the JPEG artifacts reported by `/analysis/{session_id}/outputs`; incomplete or missing artifacts are labeled unavailable. The API returns generated `heatmap.jpg` images, with activity sample count, maximum intensity, and activity flag from the result metadata.
+- Occupancy and activity provides session scoped occupancy history, queue timeseries from `metrics_timeseries.csv`, entry/exit result fields, final single-zone counts, and multi-zone counts. Comparisons fetch actual results for individual completed sessions and do not sum results or identify unique people across sessions.
+- History & reports adds client side search, source/status filters and date bounds over the most recent 200 session records. Completed rows query output availability, and report detail uses the existing result, outputs, JSON, CSV, occupancy CSV, heatmap and annotated-video endpoints.
+- Settings stores the API base URL, refresh interval, density, and supported Video Analytics defaults in browser local storage. It does not store credentials or account information.
+- Routes load lazily. The production entry bundle is approximately 246 KB (82.8 KB gzip), compared with the previous 748 KB entry bundle (216.5 KB gzip). Recharts is split into a separate approximately 407 KB (111.5 KB gzip) chunk and is fetched when analytics views load.
+
+### Phase 4D API limits
+
+The backend has no aggregate analytics endpoint, no date query on the session list, and no per-zone spatial coordinate response. Session comparisons therefore retrieve available per-session results in the browser and are limited to the available session history. Heatmaps are JPEG only. Occupancy average is calculated from recorded occupancy change samples and labeled as sampled average; queue summary exposes final size, wait and completed count, while queue size over time comes from the CSV. PDF export is not provided.
