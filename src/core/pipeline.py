@@ -171,7 +171,7 @@ class AnalyticsPipeline:
             )
         if result.queue is not None:
             hud_lines.append(
-                (f"Queue: {result.queue.queue_size}  AvgWait: {result.queue.avg_wait_sec:.1f}s", (255, 200, 0))
+                (f"Queue: {result.queue.queue_size}  AvgWait: {result.queue.avg_wait_sec:.1f}s" if result.queue.avg_wait_sec is not None else f"Queue: {result.queue.queue_size}  AvgWait: —", (255, 200, 0))
             )
         if result.multi_zone is not None:
             zones_str = " ".join(f"{k[0].upper()}:{v}" for k, v in result.multi_zone.zone_counts.items())

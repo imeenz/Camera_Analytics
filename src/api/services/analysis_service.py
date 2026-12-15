@@ -134,6 +134,7 @@ class AnalysisService:
                 y2=req.counting_line.y2,
                 normalized=req.counting_line.normalized,
                 hysteresis_px=req.counting_line.hysteresis_px,
+                check_segment_bounds=req.counting_line.check_segment_bounds,
             )
             if req.counting_line is not None
             else defaults.counting_line
@@ -307,6 +308,7 @@ class AnalysisService:
         camera_id = self._camera_sessions.get(session_id)
 
         last_push = 0.0
+        peak_occupancy = 0
         interval = max(0.05, self.settings.ws_broadcast_interval_sec)
 
         try:
@@ -329,7 +331,10 @@ class AnalysisService:
             )
 
             def _on_frame(res: FrameAnalyticsResult) -> None:
-                nonlocal last_push
+                nonlocal last_push, peak_occupancy
+                current_people = res.tracks.count if res.tracks is not None else res.detections.count
+                if res.occupancy is not None:
+                    peak_occupancy = max(peak_occupancy, res.occupancy.occupancy)
                 snap = self._session_manager.get_session(session_id).snapshot()
                 if camera_id and self._camera_stream_manager is not None:
                     self._camera_stream_manager.publish_analytics_frame(
@@ -362,9 +367,13 @@ class AnalysisService:
                         progress_percentage=snap.progress_pct,
                         processing_fps=snap.processing_fps,
                         current_occupancy=res.occupancy.occupancy if res.occupancy else None,
-                        entries=res.entry_exit.entered_total if res.entry_exit else 0,
-                        exits=res.entry_exit.exited_total if res.entry_exit else 0,
-                        queue_size=res.queue.queue_size if res.queue else 0,
+                        current_people=current_people if res.detections is not None else None,
+                        peak_occupancy=peak_occupancy if res.occupancy else None,
+                        entries=res.entry_exit.entered_total if res.entry_exit else None,
+                        exits=res.entry_exit.exited_total if res.entry_exit else None,
+                        queue_size=res.queue.queue_size if res.queue else None,
+                        average_wait_sec=res.queue.avg_wait_sec if res.queue else None,
+                        zone_counts=(dict(res.multi_zone.zone_counts) if res.multi_zone else ({res.single_zone.zone_name: res.single_zone.count} if res.single_zone else None)),
                     ),
                 )
 
@@ -460,11 +469,12 @@ class AnalysisService:
         peak_occ = int(occ.get("peak", 0))
         entries = int(ee.get("entered_total", 0))
         exits = int(ee.get("exited_total", 0))
-        avg_queue = float(q.get("final_queue_size", 0.0))
+        avg_queue = float(q.get("average_queue_size") or 0.0)
         total_detected = max(peak_occ, entries + exits)
 
         # Strip raw host paths before persisting to SQLite.
         safe_metadata = {
+            "current_people": analytics.get("current_people"),
             "occupancy": occ,
             "entry_exit": ee,
             "queue": q,
@@ -477,17 +487,6 @@ class AnalysisService:
 
         with self._db_session_factory() as db:
             repo = AnalysisSessionRepository(db)
-            repo.update_progress(
-                session_id,
-                status=snap.status,
-                completed_at=datetime.now(timezone.utc),
-                processed_frames=snap.processed_frames,
-                total_frames=snap.total_frames,
-                processing_fps=snap.processing_fps,
-                progress_percentage=snap.progress_pct,
-                clear_progress_percentage=(snap.progress_pct is None),
-                error_message=safe_error,
-            )
             if snap.processed_frames > 0 or snap.status in {"completed", "stopped", "cancelled"}:
                 repo.upsert_result(
                     session_id=session_id,
@@ -499,6 +498,19 @@ class AnalysisService:
                     peak_occupancy=peak_occ,
                     result_metadata=safe_metadata,
                 )
+            # Publish terminal status only after the result exists. Clients may
+            # request results as soon as they observe a terminal session state.
+            repo.update_progress(
+                session_id,
+                status=snap.status,
+                completed_at=datetime.now(timezone.utc),
+                processed_frames=snap.processed_frames,
+                total_frames=snap.total_frames,
+                processing_fps=snap.processing_fps,
+                progress_percentage=snap.progress_pct,
+                clear_progress_percentage=(snap.progress_pct is None),
+                error_message=safe_error,
+            )
 
         event_type = snap.status if snap.status in {"completed", "cancelled", "stopped", "failed"} else "progress"
         self._ws_manager.publish_from_thread(
@@ -512,9 +524,13 @@ class AnalysisService:
                 progress_percentage=snap.progress_pct,
                 processing_fps=snap.processing_fps,
                 current_occupancy=final_occ if occ else None,
-                entries=entries,
-                exits=exits,
-                queue_size=int(q.get("final_queue_size", 0)),
+                current_people=analytics.get("current_people"),
+                peak_occupancy=peak_occ if occ else None,
+                entries=entries if ee else None,
+                exits=exits if ee else None,
+                queue_size=int(q["final_queue_size"]) if "final_queue_size" in q else None,
+                average_wait_sec=q.get("avg_wait_sec"),
+                zone_counts=(analytics.get("multi_zone") or ({analytics["single_zone"]["zone_name"]: analytics["single_zone"]["final_count"]} if analytics.get("single_zone") else None)),
                 error_message=safe_error,
             ),
         )
@@ -581,10 +597,11 @@ class AnalysisService:
         row = AnalysisSessionRepository(db).get(session_id)
         if row is None:
             return None
-        entries = row.result.entries if row.result else 0
-        exits = row.result.exits if row.result else 0
-        occ = row.result.occupancy if row.result else None
-        q_size = int(row.result.average_queue_size) if row.result else 0
+        metadata = (row.result.result_metadata or {}) if row.result else {}
+        entries = row.result.entries if row.result and metadata.get("entry_exit") else None
+        exits = row.result.exits if row.result and metadata.get("entry_exit") else None
+        occ = row.result.occupancy if row.result and metadata.get("occupancy") else None
+        queue_data = metadata.get("queue") or {}
         return WebSocketProgressEvent(
             event_type="snapshot",
             session_id=row.id,
@@ -594,9 +611,13 @@ class AnalysisService:
             progress_percentage=row.progress_percentage,
             processing_fps=round(float(row.processing_fps or 0.0), 2),
             current_occupancy=occ,
+            current_people=metadata.get("current_people"),
+            peak_occupancy=row.result.peak_occupancy if row.result and metadata.get("occupancy") else None,
             entries=entries,
             exits=exits,
-            queue_size=q_size,
+            queue_size=queue_data.get("final_queue_size"),
+            average_wait_sec=queue_data.get("avg_wait_sec"),
+            zone_counts=(metadata.get("multi_zone") or ({metadata["single_zone"]["zone_name"]: metadata["single_zone"]["final_count"]} if metadata.get("single_zone") else None)),
             error_message=row.error_message,
         )
 

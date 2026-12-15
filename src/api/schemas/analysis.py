@@ -20,6 +20,7 @@ class LineGeometryInput(BaseModel):
     y2: float = 360.0
     normalized: bool = False
     hysteresis_px: float = Field(default=8.0, ge=0.0)
+    check_segment_bounds: bool = True
 
 
 class ZoneGeometryInput(BaseModel):
@@ -144,7 +145,11 @@ class WebSocketProgressEvent(BaseModel):
     progress_percentage: float | None = None
     processing_fps: float
     current_occupancy: int | None = None
-    entries: int = 0
-    exits: int = 0
-    queue_size: int = 0
+    current_people: int | None = None
+    peak_occupancy: int | None = None
+    entries: int | None = None
+    exits: int | None = None
+    queue_size: int | None = None
+    average_wait_sec: float | None = None
+    zone_counts: dict[str, int] | None = None
     error_message: str | None = None

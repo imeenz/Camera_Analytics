@@ -90,7 +90,7 @@ class QueueAnalyzer:
         avg_wait = (
             sum(self._completed_waits) / len(self._completed_waits)
             if self._completed_waits
-            else 0.0
+            else None
         )
 
         return QueueResult(
@@ -104,7 +104,7 @@ class QueueAnalyzer:
 
     def persist(self, result: QueueResult, output_dir: str | None = None) -> None:
         """Persist current queue size and average wait time to queue.csv."""
-        update_queue(result.queue_size, round(result.avg_wait_sec, 1), output_dir=output_dir)
+        update_queue(result.queue_size, round(result.avg_wait_sec, 1) if result.avg_wait_sec is not None else 0.0, output_dir=output_dir)
 
     def draw(
         self,
@@ -143,7 +143,7 @@ class QueueAnalyzer:
         )
         cv2.putText(
             annotated,
-            f"Avg Wait: {result.avg_wait_sec:.1f}s",
+            f"Avg Wait: {result.avg_wait_sec:.1f}s" if result.avg_wait_sec is not None else "Avg Wait: —",
             (20, 80),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.8,

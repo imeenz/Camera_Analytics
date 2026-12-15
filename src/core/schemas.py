@@ -205,7 +205,7 @@ class QueueResult:
 
     frame_info: FrameInfo
     queue_size: int
-    avg_wait_sec: float
+    avg_wait_sec: float | None
     completed_count: int
     active_track_ids: list[int] = field(default_factory=list)
     newly_completed_waits_sec: list[float] = field(default_factory=list)

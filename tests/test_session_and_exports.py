@@ -81,6 +81,8 @@ def test_session_manager_file_lifecycle_and_exports(tmp_path: Path) -> None:
     assert snap.outputs is not None
     assert snap.outputs.annotated_video_path is not None and snap.outputs.annotated_video_path.exists()
     assert snap.outputs.heatmap_image_path is not None and snap.outputs.heatmap_image_path.exists()
+    heatmap_image = cv2.imread(str(snap.outputs.heatmap_image_path))
+    assert heatmap_image is not None and heatmap_image.size > 0
     assert snap.outputs.summary_json_path is not None and snap.outputs.summary_json_path.exists()
     assert snap.outputs.csv_paths["timeseries"].exists()
     assert snap.outputs.csv_paths["occupancy_history"].exists()
@@ -90,6 +92,7 @@ def test_session_manager_file_lifecycle_and_exports(tmp_path: Path) -> None:
     assert summary["status"] == "completed"
     assert summary["analytics"]["occupancy"]["peak"] == 1
     assert summary["analytics"]["entry_exit"]["entered_total"] == 1
+    assert isinstance(summary["analytics"]["queue"]["average_queue_size"], (int, float))
 
     with snap.outputs.csv_paths["timeseries"].open("r", encoding="utf-8") as f:
         rows = list(csv.reader(f))
@@ -107,7 +110,29 @@ def test_session_manager_file_lifecycle_and_exports(tmp_path: Path) -> None:
     assert (outputs_root / "sess_02" / "summary.json").exists()
 
 
-def test_live_rtsp_session_cancellation_and_no_fake_progress(tmp_path: Path) -> None:
+def test_disabled_heatmap_is_not_exported(tmp_path: Path) -> None:
+    video_path = _write_test_mp4(tmp_path / "no_heatmap.mp4", frames=2)
+    config = AnalyticsConfig()
+    processing = ProcessingConfig(save_annotated_video=False, save_heatmap=False, enable_heatmap=False)
+    detector = PersonDetector(DetectorConfig(), model=MockYOLOModel([[(100, 100, 160, 220, 0.9)]]))
+    pipeline = AnalyticsPipeline(config=config, detector=detector, enable_heatmap=False, render_annotations=False)
+    manager = ProcessingSessionManager(outputs_root=tmp_path / "outputs")
+    session = manager.create_session(
+        FileVideoSource(video_path),
+        analytics_config=config,
+        processing_config=processing,
+        session_id="heatmap_disabled",
+    )
+
+    manager.run_session("heatmap_disabled", pipeline=pipeline)
+
+    outputs = session.snapshot().outputs
+    assert outputs is not None
+    assert outputs.heatmap_image_path is None
+    assert not (outputs.session_dir / "heatmap.jpg").exists()
+
+
+def test_live_rtsp_session_stop_exports_heatmap_without_fake_progress(tmp_path: Path) -> None:
     class _EndlessMockRTSPCap:
         def __init__(self) -> None:
             self.released = False
@@ -153,14 +178,17 @@ def test_live_rtsp_session_cancellation_and_no_fake_progress(tmp_path: Path) -> 
     assert mid_snap.total_frames is None
     assert mid_snap.progress_pct is None  # Live streams never invent progress %
 
-    manager.cancel_session("rtsp_live")
+    manager.stop_session("rtsp_live")
     assert session.wait(timeout=3.0) is True
 
     end_snap = session.snapshot()
-    assert end_snap.status == "cancelled"
+    assert end_snap.status == "stopped"
     assert end_snap.progress_pct is None
     assert not rtsp_src.is_opened()
     assert end_snap.outputs is not None and end_snap.outputs.summary_json_path is not None
+    assert end_snap.outputs.heatmap_image_path is not None and end_snap.outputs.heatmap_image_path.exists()
+    stopped_heatmap = cv2.imread(str(end_snap.outputs.heatmap_image_path))
+    assert stopped_heatmap is not None and stopped_heatmap.size > 0
     summary_text = end_snap.outputs.summary_json_path.read_text(encoding="utf-8")
     assert "TopSecret99" not in summary_text
     assert "operator" not in summary_text

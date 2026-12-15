@@ -163,7 +163,11 @@ def test_file_analysis_lifecycle_results_exports_and_missing_errors(tmp_path: Pa
         out_resp = client.get(f"/api/v1/analysis/{session_id}/outputs")
         assert out_resp.status_code == 200
         assert client.get(f"/api/v1/analysis/{session_id}/video").status_code == 200
-        assert client.get(f"/api/v1/analysis/{session_id}/heatmap").status_code == 200
+        heatmap_resp = client.get(f"/api/v1/analysis/{session_id}/heatmap")
+        assert heatmap_resp.status_code == 200
+        assert heatmap_resp.headers["content-type"] == "image/jpeg"
+        heatmap_image = cv2.imdecode(np.frombuffer(heatmap_resp.content, dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert heatmap_image is not None and heatmap_image.size > 0
         assert client.get(f"/api/v1/analysis/{session_id}/export?format=json").status_code == 200
         assert client.get(f"/api/v1/analysis/{session_id}/export?format=csv").status_code == 200
         assert client.get(f"/api/v1/analysis/{session_id}/export?format=occupancy_csv").status_code == 200
@@ -267,6 +271,13 @@ def test_live_stream_ws_progress_cancellation_and_camera_delete_preserves_histor
         assert preserved.status_code == 200
         assert preserved.json()["camera_id"] is None
         assert client.get(f"/api/v1/analysis/{session_id}/results").status_code == 200
+        stopped_outputs = client.get(f"/api/v1/analysis/{session_id}/outputs").json()
+        assert stopped_outputs["has_heatmap"] is True
+        stopped_heatmap = client.get(f"/api/v1/analysis/{session_id}/heatmap")
+        assert stopped_heatmap.status_code == 200
+        assert stopped_heatmap.headers["content-type"] == "image/jpeg"
+        image = cv2.imdecode(np.frombuffer(stopped_heatmap.content, dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert image is not None and image.size > 0
 
 
 def test_alembic_upgrade_head_on_fresh_sqlite_db(tmp_path: Path) -> None:

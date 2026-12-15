@@ -1,9 +1,9 @@
 import { api } from './client'
-import type { AnalysisOutputs, AnalysisResult, AnalysisStartRequest, Camera, CameraStreamStart, CameraStreamStatus, Health, SampleVideoList, Session, Video, VideoList, EnabledAnalytics } from '../types/api'
+import type { AnalysisOutputs, AnalysisResult, AnalysisStartRequest, Camera, CameraStreamStart, CameraStreamStatus, Health, SampleVideoList, Session, Video, VideoList, EnabledAnalytics, LineGeometry, ZoneGeometry } from '../types/api'
 export interface CameraInput { name:string; location:string|null; description:string|null; source_type:'rtsp'|'webcam'; rtsp_url?:string; device_index?:number; transport:'tcp'|'udp' }
 export interface CameraTest { camera_id:string; success:boolean; connection_status:string; sanitized_source:string; width:number|null; height:number|null; fps:number|null; message:string }
 export interface WebcamList { webcams:{device_index:number;width:number;height:number;fps:number}[]; total:number }
-export interface StartAnalysisInput { source_type:'webcam'|'rtsp'; camera_id:string; username?:string; password?:string; save_annotated_video?:boolean; save_heatmap?:boolean; analytics?:EnabledAnalytics }
+export interface StartAnalysisInput { source_type:'webcam'|'rtsp'; camera_id:string; username?:string; password?:string; model_name?:'yolov8n.pt'|'yolov8s.pt'; conf_threshold?:number; frame_stride?:number; save_annotated_video?:boolean; save_heatmap?:boolean; analytics?:EnabledAnalytics; counting_line?:LineGeometry; queue_zone?:ZoneGeometry; single_zone?:ZoneGeometry; multi_zones?:ZoneGeometry[] }
 export interface StartedAnalysis { session_id:string; status:string; created_at:string; source_type:string; source_reference:string; camera_id:string|null; video_id:string|null; started_at:string|null; completed_at:string|null; processed_frames:number; total_frames:number|null; processing_fps:number; progress_percentage:number|null; error_message:string|null }
 export const healthApi = { get:(signal?:AbortSignal)=>api.get<Health>('/health',{signal}).then(r=>r.data) }
 export const cameraApi = {

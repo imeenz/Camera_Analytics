@@ -18,6 +18,7 @@ def test_queue_evicts_when_empty_frames_follow() -> None:
     # Track 1 enters at t=1.0, stays at t=3.0, disappears at t=3.5 -> still in grace period.
     r1 = analyzer.update(make_tracking_result(1, [(1, 300, 200)], timestamp_sec=1.0))
     assert r1.queue_size == 1
+    assert r1.avg_wait_sec is None
 
     r2 = analyzer.update(make_tracking_result(2, [(1, 305, 205)], timestamp_sec=3.0))
     assert r2.queue_size == 1

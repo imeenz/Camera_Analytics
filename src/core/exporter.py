@@ -40,6 +40,8 @@ class SessionExporter:
         self._timeseries_rows: list[dict[str, Any]] = []
         self._occupancy_changes: list[dict[str, Any]] = []
         self._occupancy_values: list[int] = []
+        self._queue_size_sum = 0
+        self._queue_sample_count = 0
         self._last_result: FrameAnalyticsResult | None = None
         self._last_reference_frame: np.ndarray | None = None
 
@@ -65,6 +67,9 @@ class SessionExporter:
                         "occupancy": occ,
                     }
                 )
+        if result.queue is not None:
+            self._queue_size_sum += result.queue.queue_size
+            self._queue_sample_count += 1
 
         row: dict[str, Any] = {
             "frame_index": result.frame_info.frame_index,
@@ -77,7 +82,7 @@ class SessionExporter:
             "exited_total": result.entry_exit.exited_total if result.entry_exit is not None else "",
             "net_count": result.entry_exit.net_count if result.entry_exit is not None else "",
             "queue_size": result.queue.queue_size if result.queue is not None else "",
-            "avg_wait_sec": round(result.queue.avg_wait_sec, 3) if result.queue is not None else "",
+            "avg_wait_sec": round(result.queue.avg_wait_sec, 3) if result.queue is not None and result.queue.avg_wait_sec is not None else "",
             "single_zone_count": result.single_zone.count if result.single_zone is not None else "",
             "multi_zone_json": (
                 json.dumps(result.multi_zone.zone_counts) if result.multi_zone is not None else ""
@@ -108,7 +113,8 @@ class SessionExporter:
         if last is not None and last.queue is not None:
             queue_summary = {
                 "final_queue_size": last.queue.queue_size,
-                "avg_wait_sec": round(last.queue.avg_wait_sec, 3),
+                "average_queue_size": round(self._queue_size_sum / self._queue_sample_count, 3) if self._queue_sample_count else None,
+                "avg_wait_sec": round(last.queue.avg_wait_sec, 3) if last.queue.avg_wait_sec is not None else None,
                 "completed_count": last.queue.completed_count,
             }
 
@@ -138,6 +144,9 @@ class SessionExporter:
             }
 
         return {
+            "current_people": (
+                last.tracks.count if last.tracks is not None else last.detections.count
+            ) if last is not None else None,
             "occupancy": occ_summary,
             "entry_exit": entry_exit_summary,
             "queue": queue_summary,
