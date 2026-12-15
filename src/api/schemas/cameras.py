@@ -105,6 +105,40 @@ class CameraTestResponse(BaseModel):
     message: str
 
 
+class CameraStreamResponse(BaseModel):
+    """Opaque browser stream lease; camera credentials are never returned."""
+
+    stream_id: str
+    stream_url: str
+    status: str
+    mode: str
+
+
+class CameraStreamStatusResponse(BaseModel):
+    """Connection and analytics telemetry for one active browser stream lease."""
+
+    stream_id: str
+    camera_id: str | None = None
+    status: str
+    mode: str
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    error_message: str | None = None
+    occupancy: int | None = None
+    entries: int | None = None
+    exits: int | None = None
+    queue_size: int | None = None
+    processing_fps: float | None = None
+
+
+class CameraStreamStopResponse(BaseModel):
+    """Acknowledgement for releasing a browser stream lease."""
+
+    stream_id: str
+    stopped: bool = True
+
+
 class WebcamDeviceResponse(BaseModel):
     """Discovered local webcam device descriptor."""
 

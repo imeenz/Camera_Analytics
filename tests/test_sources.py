@@ -23,6 +23,7 @@ from src.sources.file_source import (
 )
 from src.sources.rtsp_source import RTSPVideoSource
 from src.sources.source_factory import create_video_source
+from src.sources import webcam_source
 from src.sources.webcam_source import WebcamVideoSource, probe_webcams
 from src.utils.security import sanitize_rtsp_url
 
@@ -185,6 +186,26 @@ def test_webcam_source_and_probe_with_mocked_devices() -> None:
             config=WebcamConfig(device_index=3),
             capture_factory=lambda idx: _MockCapture(opened=False),
         ).open()
+
+
+def test_webcam_default_capture_uses_directshow_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    capture = _MockCapture(frames=[(True, frame)])
+    calls: list[tuple[object, ...]] = []
+
+    def fake_video_capture(*args: object) -> _MockCapture:
+        calls.append(args)
+        return capture
+
+    monkeypatch.setattr(webcam_source.sys, "platform", "win32")
+    monkeypatch.setattr(webcam_source.cv2, "VideoCapture", fake_video_capture)
+    source = WebcamVideoSource(config=WebcamConfig(device_index=0))
+    source.open()
+    try:
+        assert source.read() is not None
+        assert calls == [(0, cv2.CAP_DSHOW)]
+    finally:
+        source.release()
 
 
 def test_rtsp_credential_sanitization_never_leaks_secrets(caplog: pytest.LogCaptureFixture) -> None:

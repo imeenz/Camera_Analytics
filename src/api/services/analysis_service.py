@@ -44,6 +44,7 @@ from ..schemas.analysis import (
 )
 from ..schemas.cameras import CameraConnectionCredentials
 from .camera_service import CameraService
+from .camera_stream_service import CameraStreamManager, CameraStreamUnavailable
 from .video_service import VideoService
 from ..ws_manager import WebSocketManager
 
@@ -72,6 +73,7 @@ class AnalysisService:
         ws_manager: WebSocketManager,
         model_manager: ModelManager | None = None,
         source_builder: Callable[[AnalysisStartRequest, Session], tuple[VideoSource, str, str | None, str | None, list[str]]] | None = None,
+        camera_stream_manager: CameraStreamManager | None = None,
     ) -> None:
         self.settings = settings
         self._db_session_factory = db_session_factory
@@ -80,6 +82,8 @@ class AnalysisService:
         self._ws_manager = ws_manager
         self._model_manager = model_manager or get_default_model_manager()
         self._custom_source_builder = source_builder
+        self._camera_stream_manager = camera_stream_manager
+        self._camera_sessions: dict[str, str] = {}
 
         self._session_manager = ProcessingSessionManager(
             model_manager=self._model_manager,
@@ -167,6 +171,7 @@ class AnalysisService:
             max_frames=req.max_frames,
             save_annotated_video=req.save_annotated_video,
             save_heatmap=req.save_heatmap and a.heatmap,
+            render_annotations=bool(req.camera_id and req.source_type in {"webcam", "rtsp"}),
             save_json_summary=True,
             save_csv_exports=True,
             enable_tracking=a.tracking or a.entry_exit or a.queue,
@@ -237,43 +242,69 @@ class AnalysisService:
         analytics_cfg, processing_cfg = self._build_configs(req)
         session_id = f"ana_{uuid.uuid4().hex[:12]}"
 
-        self._session_manager.create_session(
-            source=video_source,
-            analytics_config=analytics_cfg,
-            processing_config=processing_cfg,
-            session_id=session_id,
-        )
+        if camera_id and self._camera_stream_manager is not None:
+            try:
+                self._camera_stream_manager.begin_analysis(camera_id, video_source.source_type)
+            except CameraStreamUnavailable as exc:
+                video_source.release()
+                raise ConflictError(str(exc)) from exc
 
-        record = AnalysisSessionRepository(db).create(
-            session_id=session_id,
-            source_type=video_source.source_type,
-            source_reference=source_ref,
-            camera_id=camera_id,
-            video_id=video_id,
-            status="queued",
-            output_directory=session_id,
-            analytics_config_json={
-                "model_name": req.model_name,
-                "conf_threshold": req.conf_threshold,
-                "frame_stride": req.frame_stride,
-                "analytics": req.analytics.model_dump(),
-            },
-        )
+        try:
+            self._session_manager.create_session(
+                source=video_source,
+                analytics_config=analytics_cfg,
+                processing_config=processing_cfg,
+                session_id=session_id,
+            )
 
-        self._executor.submit(self._run_worker, session_id, secret_urls)
+            record = AnalysisSessionRepository(db).create(
+                session_id=session_id,
+                source_type=video_source.source_type,
+                source_reference=source_ref,
+                camera_id=camera_id,
+                video_id=video_id,
+                status="queued",
+                output_directory=session_id,
+                analytics_config_json={
+                    "model_name": req.model_name,
+                    "conf_threshold": req.conf_threshold,
+                    "frame_stride": req.frame_stride,
+                    "analytics": req.analytics.model_dump(),
+                },
+            )
+
+            if camera_id and self._camera_stream_manager is not None:
+                with self._lock:
+                    self._camera_sessions[session_id] = camera_id
+            self._executor.submit(self._run_worker, session_id, secret_urls)
+        except Exception:
+            video_source.release()
+            if camera_id and self._camera_stream_manager is not None:
+                with self._lock:
+                    self._camera_sessions.pop(session_id, None)
+            if camera_id and self._camera_stream_manager is not None:
+                self._camera_stream_manager.end_analysis(camera_id)
+            raise
         return self._to_response(record)
 
     def _run_worker(self, session_id: str, secret_urls: list[str]) -> None:
+        pre_terminated = False
         with self._lock:
             if session_id in self._pre_cancelled or self._shutting_down:
                 self._pre_cancelled.discard(session_id)
                 self._mark_pre_terminated(session_id, "cancelled")
-                return
-            if session_id in self._pre_stopped:
+                pre_terminated = True
+            elif session_id in self._pre_stopped:
                 self._pre_stopped.discard(session_id)
                 self._mark_pre_terminated(session_id, "stopped")
-                return
-            self._active_count += 1
+                pre_terminated = True
+            else:
+                self._active_count += 1
+        if pre_terminated:
+            self._end_camera_stream_for_session(session_id)
+            return
+
+        camera_id = self._camera_sessions.get(session_id)
 
         last_push = 0.0
         interval = max(0.05, self.settings.ws_broadcast_interval_sec)
@@ -299,12 +330,17 @@ class AnalysisService:
 
             def _on_frame(res: FrameAnalyticsResult) -> None:
                 nonlocal last_push
+                snap = self._session_manager.get_session(session_id).snapshot()
+                if camera_id and self._camera_stream_manager is not None:
+                    self._camera_stream_manager.publish_analytics_frame(
+                        camera_id,
+                        res,
+                        processing_fps=snap.processing_fps,
+                    )
                 now = time.monotonic()
                 if (now - last_push) < interval:
                     return
                 last_push = now
-
-                snap = self._session_manager.get_session(session_id).snapshot()
                 with self._db_session_factory() as db:
                     AnalysisSessionRepository(db).update_progress(
                         session_id,
@@ -370,6 +406,13 @@ class AnalysisService:
         finally:
             with self._lock:
                 self._active_count = max(0, self._active_count - 1)
+            self._end_camera_stream_for_session(session_id)
+
+    def _end_camera_stream_for_session(self, session_id: str) -> None:
+        with self._lock:
+            camera_id = self._camera_sessions.pop(session_id, None)
+        if camera_id and self._camera_stream_manager is not None:
+            self._camera_stream_manager.end_analysis(camera_id)
 
     def _mark_pre_terminated(self, session_id: str, final_status: str) -> None:
         session = self._session_manager.get_session(session_id)

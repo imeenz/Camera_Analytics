@@ -11,6 +11,7 @@ from ..database.connection import get_db_session
 from .config import APISettings
 from .services.analysis_service import AnalysisService
 from .services.camera_service import CameraService
+from .services.camera_stream_service import CameraStreamManager
 from .services.result_service import ResultService
 from .services.video_service import VideoService
 from .ws_manager import WebSocketManager
@@ -30,6 +31,10 @@ def get_video_service(request: Request) -> VideoService:
 
 def get_camera_service(request: Request) -> CameraService:
     return request.app.state.camera_service
+
+
+def get_camera_stream_manager(request: Request) -> CameraStreamManager:
+    return request.app.state.camera_stream_manager
 
 
 def get_analysis_service(request: Request) -> AnalysisService:

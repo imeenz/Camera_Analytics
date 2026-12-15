@@ -174,6 +174,7 @@ class ProcessingConfig:
     max_frames: int | None = None
     save_annotated_video: bool = True
     save_heatmap: bool = True
+    render_annotations: bool = False
     save_json_summary: bool = True
     save_csv_exports: bool = True
     preferred_video_codecs: tuple[str, ...] = ("avc1", "mp4v")

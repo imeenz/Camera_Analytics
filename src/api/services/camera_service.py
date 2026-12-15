@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from ...config.settings import RTSPConfig, WebcamConfig
 from ...database.models import Camera
 from ...database.repositories import CameraRepository
-from ...sources.base import SourceConnectionError
+from ...sources.base import SourceConnectionError, VideoSource
 from ...sources.rtsp_source import RTSPVideoSource
 from ...sources.webcam_source import WebcamVideoSource, probe_webcams
 from ...utils.security import (
@@ -119,6 +119,13 @@ class CameraService:
             raise NotFoundError(f"Camera '{camera_id}' not found.")
         return camera
 
+    def set_connection_status(self, db: Session, camera_id: str, connection_status: str) -> None:
+        """Persist a status observed by a live stream without altering camera config."""
+        repo = CameraRepository(db)
+        camera = repo.get(camera_id)
+        if camera is not None and camera.connection_status != connection_status:
+            repo.update(camera, connection_status=connection_status)
+
     def update_camera(self, db: Session, camera_id: str, req: CameraUpdateRequest) -> CameraResponse:
         repo = CameraRepository(db)
         camera = repo.get(camera_id)
@@ -188,6 +195,23 @@ class CameraService:
             return inject_rtsp_credentials(base, creds.username, creds.password)
         return base
 
+    def create_video_source(
+        self,
+        camera: Camera,
+        creds: CameraConnectionCredentials | None = None,
+    ) -> VideoSource:
+        """Build a transient source adapter for a registered camera."""
+        if camera.source_type == "webcam":
+            index = 0 if camera.device_index is None else camera.device_index
+            return self._webcam_source_cls(WebcamConfig(device_index=index))
+        runtime_url = self.build_runtime_rtsp_url(camera, creds)
+        return self._rtsp_source_cls(
+            RTSPConfig(
+                url=runtime_url,
+                transport=camera.transport,  # type: ignore[arg-type]
+            )
+        )
+
     def test_connection(
         self,
         db: Session,
@@ -219,6 +243,9 @@ class CameraService:
 
         try:
             source.open()
+            packet = source.read()
+            if packet is None:
+                raise SourceConnectionError("Camera opened but did not deliver a video frame.")
             meta = source.get_metadata()
             repo.update(camera, connection_status="online")
             return CameraTestResponse(

@@ -48,6 +48,9 @@ class _FakeSuccessRTSP:
             is_live=True,
         )
 
+    def read(self) -> object:
+        return object()
+
     def release(self) -> None:
         self.opened = False
 
@@ -206,3 +209,44 @@ def test_camera_crud_rtsp_credential_protection_and_webcam_probe(api_client: Tes
     del_resp = api_client.delete(f"/api/v1/cameras/{cam['id']}")
     assert del_resp.status_code == 200
     assert api_client.get(f"/api/v1/cameras/{cam['id']}").status_code == 404
+
+
+def test_camera_stream_lease_status_route_and_retry(api_client: TestClient) -> None:
+    from tests.test_camera_stream_service import _FakeCameraSource
+
+    response = api_client.post(
+        "/api/v1/cameras",
+        json={"name": "Preview webcam", "source_type": "webcam", "device_index": 0},
+    )
+    assert response.status_code == 201
+    camera_id = response.json()["id"]
+    with api_client.app.state.db_session_factory() as db:
+        camera = db.get(Camera, camera_id)
+        assert camera is not None
+        manager = api_client.app.state.camera_stream_manager
+        first_lease, _ = manager.start_stream(camera, _FakeCameraSource)
+
+    status_url = f"/api/v1/cameras/streams/{first_lease}/status"
+    before_frame = api_client.get(status_url)
+    assert before_frame.status_code == 200
+    assert before_frame.json()["stream_id"] == first_lease
+    assert before_frame.json()["status"] in {"connecting", "connected"}
+
+    frame_iter = manager.iter_mjpeg(first_lease)
+    assert b"Content-Type: image/jpeg" in next(frame_iter)
+    stopped = api_client.delete(f"/api/v1/cameras/streams/{first_lease}")
+    assert stopped.status_code == 200
+    frame_iter.close()
+    unknown = api_client.get(status_url)
+    assert unknown.status_code == 404
+    assert unknown.json()["error"] == "not_found"
+
+    with api_client.app.state.db_session_factory() as db:
+        camera = db.get(Camera, camera_id)
+        assert camera is not None
+        retry_lease, _ = manager.start_stream(camera, _FakeCameraSource)
+    assert retry_lease != first_lease
+    retried = api_client.get(f"/api/v1/cameras/streams/{retry_lease}/status")
+    assert retried.status_code == 200
+    assert retried.json()["stream_id"] == retry_lease
+    api_client.delete(f"/api/v1/cameras/streams/{retry_lease}")

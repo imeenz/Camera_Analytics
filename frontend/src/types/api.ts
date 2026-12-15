@@ -12,4 +12,6 @@ export interface EnabledAnalytics { detection:boolean; tracking:boolean; entry_e
 export interface LineGeometry { name?:string; x1:number; y1:number; x2:number; y2:number; normalized:boolean; hysteresis_px?:number }
 export interface ZoneGeometry { name:string; zone_type:'rect'|'polygon'; points:[number,number][]; normalized:boolean; point_mode:'center'|'foot' }
 export interface AnalysisStartRequest { source_type:'file'|'sample'; video_id:string; model_name:'yolov8n.pt'|'yolov8s.pt'; conf_threshold:number; frame_stride:number; max_frames?:number; save_annotated_video:boolean; save_heatmap:boolean; analytics:EnabledAnalytics; counting_line?:LineGeometry; queue_zone?:ZoneGeometry; single_zone?:ZoneGeometry; multi_zones?:ZoneGeometry[] }
+export interface CameraStreamStart {stream_id:string;stream_url:string;status:string;mode:string}
+export interface CameraStreamStatus {stream_id:string;camera_id:string|null;status:string;mode:string;width:number|null;height:number|null;fps:number|null;error_message:string|null;occupancy:number|null;entries:number|null;exits:number|null;queue_size:number|null;processing_fps:number|null}
 

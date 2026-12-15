@@ -1,9 +1,9 @@
 import { api } from './client'
-import type { AnalysisOutputs, AnalysisResult, AnalysisStartRequest, Camera, Health, SampleVideoList, Session, Video, VideoList } from '../types/api'
+import type { AnalysisOutputs, AnalysisResult, AnalysisStartRequest, Camera, CameraStreamStart, CameraStreamStatus, Health, SampleVideoList, Session, Video, VideoList, EnabledAnalytics } from '../types/api'
 export interface CameraInput { name:string; location:string|null; description:string|null; source_type:'rtsp'|'webcam'; rtsp_url?:string; device_index?:number; transport:'tcp'|'udp' }
 export interface CameraTest { camera_id:string; success:boolean; connection_status:string; sanitized_source:string; width:number|null; height:number|null; fps:number|null; message:string }
 export interface WebcamList { webcams:{device_index:number;width:number;height:number;fps:number}[]; total:number }
-export interface StartAnalysisInput { source_type:'webcam'|'rtsp'; camera_id:string; username?:string; password?:string }
+export interface StartAnalysisInput { source_type:'webcam'|'rtsp'; camera_id:string; username?:string; password?:string; save_annotated_video?:boolean; save_heatmap?:boolean; analytics?:EnabledAnalytics }
 export interface StartedAnalysis { session_id:string; status:string; created_at:string; source_type:string; source_reference:string; camera_id:string|null; video_id:string|null; started_at:string|null; completed_at:string|null; processed_frames:number; total_frames:number|null; processing_fps:number; progress_percentage:number|null; error_message:string|null }
 export const healthApi = { get:(signal?:AbortSignal)=>api.get<Health>('/health',{signal}).then(r=>r.data) }
 export const cameraApi = {
@@ -14,7 +14,11 @@ export const cameraApi = {
  delete:(id:string)=>api.delete('/cameras/'+encodeURIComponent(id)).then(r=>r.data),
  test:(id:string,credentials?:{username?:string;password?:string})=>api.post<CameraTest>('/cameras/'+encodeURIComponent(id)+'/test',credentials??{}).then(r=>r.data),
  webcams:(maxIndex=16,signal?:AbortSignal)=>api.get<WebcamList>('/cameras/webcams',{params:{max_index:maxIndex},signal,timeout:60000}).then(r=>r.data),
- probeWebcams:(maxIndex=16,signal?:AbortSignal)=>api.post<WebcamList>('/cameras/webcams/probe',null,{params:{max_index:maxIndex},signal,timeout:60000}).then(r=>r.data)
+ probeWebcams:(maxIndex=16,signal?:AbortSignal)=>api.post<WebcamList>('/cameras/webcams/probe',null,{params:{max_index:maxIndex},signal,timeout:60000}).then(r=>r.data),
+ startStream:(id:string,credentials?:{username?:string;password?:string})=>api.post<CameraStreamStart>('/cameras/'+encodeURIComponent(id)+'/streams',credentials??{}).then(r=>r.data),
+ streamStatus:(id:string,signal?:AbortSignal)=>api.get<CameraStreamStatus>('/cameras/streams/'+encodeURIComponent(id)+'/status',{signal}).then(r=>r.data),
+ stopStream:(id:string)=>api.delete('/cameras/streams/'+encodeURIComponent(id)).then(r=>r.data),
+ streamUrl:(path:string)=>new URL(path,api.defaults.baseURL||window.location.origin).toString()
 }
 export const videoApi = { upload:(form:FormData,onUploadProgress?:(loaded:number,total:number)=>void)=>api.post<Video>('/videos/upload',form,{timeout:0,onUploadProgress:event=>onUploadProgress?.(event.loaded,event.total??0)}).then(r=>r.data), list:(signal?:AbortSignal)=>api.get<VideoList>('/videos',{signal}).then(r=>r.data), samples:(signal?:AbortSignal)=>api.get<SampleVideoList>('/videos/samples',{signal}).then(r=>r.data), get:(id:string,signal?:AbortSignal)=>api.get<Video>('/videos/'+encodeURIComponent(id),{signal}).then(r=>r.data) }
 export const analysisApi = {

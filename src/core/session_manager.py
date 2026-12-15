@@ -222,7 +222,9 @@ class ProcessingSessionManager:
             enable_single_zone=p_cfg.enable_single_zone,
             enable_multi_zone=p_cfg.enable_multi_zone,
             enable_heatmap=p_cfg.enable_heatmap,
-            render_annotations=p_cfg.save_annotated_video or p_cfg.save_heatmap,
+            render_annotations=(
+                p_cfg.render_annotations or p_cfg.save_annotated_video or p_cfg.save_heatmap
+            ),
         )
 
         exporter = SessionExporter(

@@ -16,6 +16,7 @@ from .exceptions import register_exception_handlers
 from .routers import analysis, cameras, health, results, videos
 from .services.analysis_service import AnalysisService
 from .services.camera_service import CameraService
+from .services.camera_stream_service import CameraStreamManager
 from .services.result_service import ResultService
 from .services.video_service import VideoService
 from .ws_manager import WebSocketManager
@@ -39,6 +40,7 @@ def create_app(
 
     video_service = VideoService(cfg)
     cam_service = camera_service or CameraService()
+    camera_stream_manager = CameraStreamManager()
     res_service = ResultService(cfg)
     ana_kwargs = dict(analysis_service_kwargs or {})
     ana_service = AnalysisService(
@@ -46,6 +48,7 @@ def create_app(
         db_session_factory=session_factory,
         video_service=video_service,
         camera_service=cam_service,
+        camera_stream_manager=camera_stream_manager,
         ws_manager=ws_manager,
         **ana_kwargs,
     )
@@ -62,6 +65,7 @@ def create_app(
         finally:
             logger.info("Shutting down Camera Analytics API...")
             ana_service.shutdown()
+            camera_stream_manager.shutdown()
             engine.dispose()
 
     application = FastAPI(
@@ -80,6 +84,7 @@ def create_app(
     application.state.ws_manager = ws_manager
     application.state.video_service = video_service
     application.state.camera_service = cam_service
+    application.state.camera_stream_manager = camera_stream_manager
     application.state.analysis_service = ana_service
     application.state.result_service = res_service
 
