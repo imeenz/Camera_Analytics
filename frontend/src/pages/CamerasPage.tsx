@@ -7,7 +7,7 @@ import { PageTitle } from '../components/layout/AppLayout'
 
 const blank=():CameraInput=>({name:'',location:'',description:'',source_type:'webcam',device_index:0,transport:'tcp',rtsp_url:''})
 function errorText(error:unknown){const body=(error as {response?:{data?:{detail?:unknown}}})?.response?.data?.detail;if(Array.isArray(body))return body.map(x=>x.msg||JSON.stringify(x)).join(' · ');return typeof body==='string'?body:error instanceof Error?error.message:'The request could not be completed.'}
-const statusTone=(status:string)=>status==='online'?'good':status==='offline'||status==='error'?'bad':'unknown'
+const statusTone=(status:string)=>status==='online'||status==='connected'||status==='analyzing'?'good':status==='offline'||status==='disconnected'||status==='error'?'bad':'unknown'
 
 export function CamerasPage(){
  const [cameras,setCameras]=useState<CameraRecord[]>([]),[loading,setLoading]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState('')
